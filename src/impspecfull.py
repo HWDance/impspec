@@ -36,6 +36,63 @@ class impspec:
                                   scale = torch.tensor([scale_A_init], requires_grad = True))
         self.noise_feat = torch.tensor(noise_feat_init, requires_grad = True)
 
+    def print_kernel_params(self):
+        """Print all kernel and noise hyperparameters in a readable form."""
+    
+        def _fmt_tensor(x):
+            if isinstance(x, torch.Tensor):
+                return x.detach().cpu()
+            return x
+    
+        print("\n=== impspec parameters ===")
+    
+        # noise terms
+        print("\n[Noise parameters]")
+        print(f"noise_Y (log-scale):     {_fmt_tensor(self.noise_Y)}")
+        print(f"noise_Y (exp):           {_fmt_tensor(torch.exp(self.noise_Y))}")
+        print(f"noise_feat (log-scale):  {_fmt_tensor(self.noise_feat)}")
+        print(f"noise_feat (exp):        {_fmt_tensor(torch.exp(self.noise_feat))}")
+    
+        # A-kernel
+        print("\n[Kernel_A]")
+        if hasattr(self.kernel_A, "lengthscale"):
+            print(f"lengthscale:            {_fmt_tensor(self.kernel_A.lengthscale)}")
+        if hasattr(self.kernel_A, "scale"):
+            print(f"scale:                  {_fmt_tensor(self.kernel_A.scale)}")
+        if hasattr(self.kernel_A, "hypers"):
+            print(f"hypers:                 {_fmt_tensor(self.kernel_A.hypers)}")
+    
+        # V-kernel base
+        print("\n[Kernel_V.base_kernel]")
+        if hasattr(self.kernel_V, "base_kernel"):
+            bk = self.kernel_V.base_kernel
+            if hasattr(bk, "lengthscale"):
+                print(f"lengthscale:            {_fmt_tensor(bk.lengthscale)}")
+            if hasattr(bk, "scale"):
+                print(f"scale:                  {_fmt_tensor(bk.scale)}")
+            if hasattr(bk, "hypers"):
+                print(f"hypers:                 {_fmt_tensor(bk.hypers)}")
+    
+        # Nuclear kernel distribution
+        print("\n[Kernel_V.dist]")
+        if hasattr(self.kernel_V, "dist"):
+            if hasattr(self.kernel_V.dist, "loc"):
+                print(f"loc:                    {_fmt_tensor(self.kernel_V.dist.loc)}")
+            if hasattr(self.kernel_V.dist, "scale"):
+                print(f"scale:                  {_fmt_tensor(self.kernel_V.dist.scale)}")
+    
+        # W-kernel
+        if self.kernel_W != []:
+            print("\n[Kernel_W]")
+            if hasattr(self.kernel_W, "lengthscale"):
+                print(f"lengthscale:            {_fmt_tensor(self.kernel_W.lengthscale)}")
+            if hasattr(self.kernel_W, "scale"):
+                print(f"scale:                  {_fmt_tensor(self.kernel_W.scale)}")
+            if hasattr(self.kernel_W, "hypers"):
+                print(f"hypers:                 {_fmt_tensor(self.kernel_W.hypers)}")
+    
+        print("\n========================\n")
+        
     def expand_doA(self, doA, A, intervention_indices):
         """
         Expands doA to match the dimensions of A by repeating doA and interleaving the non-intervention columns from A.
@@ -66,82 +123,173 @@ class impspec:
         return expanded_doA
 
 
-    """Will eventually be specific to front and back door"""
-    def train(self, Y, A, V, W = None, niter = 1000, learn_rate = 0.1, reg = 1e-3, switch_grads_off = True, train_feature_lengthscale = True, force_PD = False):
-
-        # Constructing list of V_1,V_2 for compatibility with data fusion case
+    def train(
+        self,
+        Y,
+        A,
+        V,
+        W=None,
+        niter=1000,
+        learn_rate=0.1,
+        reg=1e-3,
+        switch_grads_off=True,
+        train_feature_lengthscale=True,
+        force_PD=False,
+        med_heuristic_subsamples=None,
+        train_subsamples=None,
+    ):
+        """
+        Lightweight IMPspec training with optional:
+            - med_heuristic_subsamples: int or None
+                 → subsample size when computing median heuristic
+            - train_subsamples: int or None
+                 → subsample size per iteration for stochastic training
+        """
+    
+        # Ensure V = [V0, V1]
         if type(V) != list:
-            V = [V,V]
-        n,d = V[1].size()
+            V = [V, V]
+    
+        n, d = V[1].size()
         Y = Y.reshape(n,)
-
-            
-        """Training P(Y|V)"""
-
-        self.kernel_V.base_kernel.lengthscale = median_heuristic(V[1], per_dimension = True).requires_grad_(True)
-
-        # Optimiser set up
-        params_list = [self.kernel_V.base_kernel.lengthscale,
-                                      self.kernel_V.base_kernel.scale,
-                                      self.kernel_V.base_kernel.hypers,
-                                      self.noise_Y]
-        # If including W in model (V,W) -> Y, construct product kernel to optimise
-        if W != None:
-            WV = [W,V[1]]
-            params_list.extend([self.kernel_W.lengthscale,
-                                      self.kernel_W.hypers])
+    
+        # ---------------------------------------------------------
+        # Helpers: subsample indices & tensors with shared indices
+        # ---------------------------------------------------------
+        def subsample_indices(N, B):
+            if B is None or B >= N:
+                return torch.arange(N)
+            return torch.randperm(N)[:B]
+    
+        # ---------------------------------------------------------
+        # 1. TRAINING P(Y | V, W)
+        # ---------------------------------------------------------
+    
+        # ---- median heuristic with optional subsampling ----
+        if med_heuristic_subsamples is not None:
+            idx_mh = subsample_indices(n, med_heuristic_subsamples)
+            V1_mh = V[1][idx_mh]
         else:
-            WV = V[1]
+            V1_mh = V[1]
+    
+        self.kernel_V.base_kernel.lengthscale = (
+            median_heuristic(V1_mh, per_dimension=True)
+            .requires_grad_(True)
+        )
+    
+        # ---- Optimiser setup ----
+        params_list = [
+            self.kernel_V.base_kernel.lengthscale,
+            self.kernel_V.base_kernel.scale,
+            self.kernel_V.base_kernel.hypers,
+            self.noise_Y,
+        ]
+    
+        if W is not None:
+            params_list.extend([self.kernel_W.lengthscale, self.kernel_W.hypers])
+            WV_full = [W, V[1]]
+        else:
+            WV_full = V[1]
+    
         optimizer = torch.optim.Adam(params_list, lr=learn_rate)
         Losses = torch.zeros(niter)
     
-        # Updates
+        # ---- Training loop ----
         for i in range(niter):
             optimizer.zero_grad()
-            loss = -GPML(Y, WV, self.kernel_WV, torch.exp(self.noise_Y),
-                        force_PD = force_PD)
+    
+            if train_subsamples is not None:
+                idx = subsample_indices(n, train_subsamples)
+                Y_batch = Y[idx]
+                V1_batch = V[1][idx]
+                if W is not None:
+                    W_batch = W[idx]
+                    WV = [W_batch, V1_batch]
+                else:
+                    WV = V1_batch
+            else:
+                Y_batch = Y
+                V1_batch = V[1]
+                WV = WV_full
+    
+            loss = -GPML(
+                Y_batch,
+                WV,
+                self.kernel_WV,
+                torch.exp(self.noise_Y),
+                force_PD=force_PD,
+            )
             Losses[i] = loss.detach()
             loss.backward()
             optimizer.step()
-            if not i % 100:
-                    print("iter {0} P(Y|V) loss: ".format(i), Losses[i])
-                
-        # Disabling gradients
+    
+            if not i % 1:
+                print(f"iter {i} P(Y|V,W) loss:", Losses[i])
+    
+        # disable grad if desired
         if switch_grads_off:
             for param in params_list:
-                param = param.requires_grad_(False)
-            
-        """
-        Training P(V|A)
-        """
-        n,p = A.size()
-
-        self.kernel_A.lengthscale = median_heuristic(A, per_dimension = True).requires_grad_(True)
-        
-        # Optimiser set up
-        params_list = [self.kernel_A.hypers,
-                                      self.kernel_A.scale,
-                                      self.noise_feat]
+                param.requires_grad_(False)
+    
+        # ---------------------------------------------------------
+        # 2. TRAINING P(V | A)
+        # ---------------------------------------------------------
+        nA, p = A.size()
+    
+        # ---- median heuristic for A ----
+        if med_heuristic_subsamples is not None:
+            idx_mh_A = subsample_indices(nA, med_heuristic_subsamples)
+            A_mh = A[idx_mh_A]
+        else:
+            A_mh = A
+    
+        self.kernel_A.lengthscale = (
+            median_heuristic(A_mh, per_dimension=True)
+            .requires_grad_(True)
+        )
+    
+        params_list = [
+            self.kernel_A.hypers,
+            self.kernel_A.scale,
+            self.noise_feat,
+        ]
         if train_feature_lengthscale:
-            params_list.append(self.kernel_A.lengthscale)            
+            params_list.append(self.kernel_A.lengthscale)
+    
         optimizer = torch.optim.Adam(params_list, lr=learn_rate)
         Losses = torch.zeros(niter)
-        
-        # Updates
+    
         for i in range(niter):
             optimizer.zero_grad()
-            loss =  -GPmercerML(V[0], A, self.kernel_V, self.kernel_A, torch.exp(self.noise_feat),
-                               force_PD = force_PD)
+    
+            if train_subsamples is not None:
+                idx = subsample_indices(nA, train_subsamples)
+                A_batch = A[idx]
+                V0_batch = V[0][idx]
+            else:
+                A_batch = A
+                V0_batch = V[0]
+    
+            loss = -GPmercerML(
+                V0_batch,
+                A_batch,
+                self.kernel_V,
+                self.kernel_A,
+                torch.exp(self.noise_feat),
+                force_PD=force_PD,
+            )
+    
             Losses[i] = loss.detach()
             loss.backward()
             optimizer.step()
-            if not i % 100:
-                print("iter {0} P(V|A) loss: ".format(i), Losses[i])
     
-        # Disabling gradients
+            if not i % 1:
+                print(f"iter {i} P(V|A) loss:", Losses[i])
+    
         if switch_grads_off:
             for param in params_list:
-                param = param.requires_grad_(False)
+                param.requires_grad_(False)
+
             
     """Compute mean of E[Y|do(A)] in A -> V -> Y """
     def post_mean(self, Y, A, V, doA, W = None, doW = None, reg=1e-3, average_doA = False, intervention_indices=None):
@@ -335,6 +483,8 @@ class impspec:
                         V3 += torch.exp(self.noise_Y)*(torch.cdist(doA,doA2)==0)  # (N, M)
     
                     posterior_variance[...,w] = V1 + V2 + V3
+
+                    print("iter {0}/{1} Post moment compuation".format(w,N_w))
                     
             # otherwise return N lots of N_w x M_w post cov
             else:
