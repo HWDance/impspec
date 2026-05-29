@@ -12,7 +12,7 @@ from src.kernels import *
 from src.dgps import *
 
 # main
-def main(seed, n,ntest,d,noise, niter = 500, learn_rate = 0.1, optimise_mu = True, exact = True, mc_samples = 100, kernel = "gaussian"):
+def main(seed, n,ntest,d,noise, niter = 500, learn_rate = 0.1, optimise_mu = True, exact = True, mc_samples = 100, kernel = "gaussian", noisedist = "gaussian"):
 
     torch.manual_seed(seed)
     
@@ -28,7 +28,13 @@ def main(seed, n,ntest,d,noise, niter = 500, learn_rate = 0.1, optimise_mu = Tru
         exact = False
 
     """ Draw data """
-    Z, V, Y, doZ, YdoZ, EYdoZ = Abelation(n, ntest, d, noise, doZlower = 0, doZupper = 1, mc_samples_EYdoZ = 10**4, seed = seed) 
+    if noisedist == "gaussian":
+        Z, V, Y, doZ, YdoZ, EYdoZ = Abelation(n, ntest, d, noise, doZlower = 0, doZupper = 1, mc_samples_EYdoZ = 10**4, seed = seed) 
+    elif noisedist == "ht":
+        Z, V, Y, doZ, YdoZ, EYdoZ = Abelation_HT(n, ntest, d, noise, doZlower = 0, doZupper = 1, mc_samples_EYdoZ = 10**4, seed = seed) 
+    else:
+        Z, V, Y, doZ, YdoZ, EYdoZ = Abelation_Skew(n, ntest, d, noise, doZlower = 0, doZupper = 1, mc_samples_EYdoZ = 10**4, seed = seed) 
+        
     
     """ Initialise model """
     model = BayesIMP(Kernel_A = Kernel, 
