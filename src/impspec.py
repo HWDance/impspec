@@ -445,7 +445,9 @@ class impspec:
             # Training model (for theta(Pn))
             self.train(Ytr, Atr, Vtr, 
                        reg = reg, niter = niter, learn_rate = learn_rate, switch_grads_off = False,
-                      force_PD = force_PD)
+                       force_PD = force_PD, train_subsamples=512,
+                      )
+
             
             # Estimating posterior mean \theta(P_n)
             mean = self.post_mean(Ytr, Atr, Vtr, doA, reg = reg, 

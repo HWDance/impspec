@@ -2,6 +2,7 @@ import torch
 from src.GP_utils import *
 from src.kernel_utils import median_heuristic
 from src.kernels import NuclearKernel, ProductKernel
+from torch.distributions import Normal, Laplace
 from copy import deepcopy
 
 class impspec:
@@ -12,15 +13,19 @@ class impspec:
     def __init__(self,Kernel_A, Kernel_V, Kernel_W = None, dim_A = 1, dim_V = 1, dim_W = 1,  samples = 10**5, 
                  lengthscale_V_init = 1.0, scale_V_init = 1.0, noise_Y_init = -1.0,
                  lengthscale_A_init = 1.0, scale_A_init = 1.0, noise_feat_init = -2.0,
-                 lengthscale_W_init = 1.0):
+                 lengthscale_W_init = 1.0, spectral_family = "gaussian"):
 
         d,p,k = dim_V, dim_A, dim_W
         
         # Initialising hypers        
         base_kernel_V = Kernel_V(lengthscale = torch.tensor([d**0.5*lengthscale_V_init]).repeat(d).requires_grad_(True), 
                                 scale = torch.tensor([scale_V_init], requires_grad = True))
+        if spectral_family == "gaussian":
+            dist = Normal(torch.zeros(d),torch.ones(d))
+        else:
+            dist = Laplace(torch.zeros(d),torch.ones(d))
         self.kernel_V = NuclearKernel(base_kernel_V, 
-                                                 Normal(torch.zeros(d),torch.ones(d)),
+                                                 dist,
                                                  samples)
         if Kernel_W != None:
             self.kernel_W =  Kernel_W(lengthscale = torch.tensor([k**0.5*lengthscale_W_init]).repeat(k).requires_grad_(True), 
@@ -656,7 +661,7 @@ class impspec:
             if retrain_hypers:
                 self.train(Ycal, Acal, Vcal, Wcal,
                    reg = reg, niter = retrain_iters, learn_rate = retrain_lr, switch_grads_off = False,
-                          force_PD = force_PD)
+                          force_PD = force_PD, train_subsamples=512)
             
             # Getting bootstrap indices
             bootstrap_inds1 = [torch.randint(0, ncal1, (ncal1,)) for _ in range(bootstrap_replications)]

@@ -1,5 +1,5 @@
 import torch
-from torch.distributions import Normal, StudentT, Gamma, Uniform
+from torch.distributions import Normal, StudentT, Gamma, Uniform, Beta
 from math import pi    
 
 def f_x(Z,coefs):
@@ -40,6 +40,75 @@ def Abelation(n,
         return Z, V, Y, doZ, YdoZ, EYdoZ
     else: 
         return Z, V, Y
+
+def Abelation_HT(n, 
+              ntest, 
+              d, 
+              noise_variance, 
+              doZlower = 0, 
+              doZupper = 1, 
+              mc_samples_EYdoZ = 10**4, 
+              seed = 0, 
+              draw_EYdoZ = True,
+              nu = 3):
+
+    torch.manual_seed(seed)
+    
+    coefs_v = 10*torch.linspace(1,4,d).view(1,d)
+    coefs_y = 1/torch.linspace(1,d,d).view(d,)
+    
+    Z = Uniform(0,1).sample((n,1))
+    doZ = torch.linspace(doZlower,doZupper,ntest).view(ntest,1)
+    fv = f_x(Z,coefs_v)
+    noise_distribution = StudentT(nu,0,(noise_variance*fv.var(0))**0.5)
+    V =  fv+noise_distribution.sample((n,))
+    fy = f_y(V,coefs_y)
+    Y = StudentT(nu,fy,(noise_variance*fy.var())**0.5).sample()
+    
+    if draw_EYdoZ:
+        # Grid-points used to approximate true E[Y|do(Z)]
+        VdoZ = (f_x(doZ,coefs_v)).T[:,:,None] @ torch.ones(mc_samples_EYdoZ).view(1,mc_samples_EYdoZ) + noise_distribution.sample((mc_samples_EYdoZ,ntest)).T
+        EYdoZ = (f_y(VdoZ.T,coefs_y)).mean(1).view(ntest,1)
+        YdoZ = Normal(f_y(VdoZ[...,0].T,coefs_y),(noise_variance*fy.var())**0.5).sample().view(ntest,1)
+    
+        return Z, V, Y, doZ, YdoZ, EYdoZ
+    else: 
+        return Z, V, Y
+
+def Abelation_Skew(n, 
+              ntest, 
+              d, 
+              noise_variance, 
+              doZlower = 0, 
+              doZupper = 1, 
+              mc_samples_EYdoZ = 10**4, 
+              seed = 0, 
+              draw_EYdoZ = True):
+
+    torch.manual_seed(seed)
+    
+    coefs_v = 10*torch.linspace(1,4,d).view(1,d)
+    coefs_y = 1/torch.linspace(1,d,d).view(d,)
+    
+    Z = Beta(2,1/2).sample((n,1))
+    doZ = torch.linspace(doZlower,doZupper,ntest).view(ntest,1)
+    fv = f_x(Z,coefs_v)
+    noise_distribution = Normal(0,(noise_variance*fv.var(0))**0.5)
+    V =  fv+noise_distribution.sample((n,))
+    fy = f_y(V,coefs_y)
+    Y = Normal(fy,(noise_variance*fy.var())**0.5).sample()
+    
+    if draw_EYdoZ:
+        # Grid-points used to approximate true E[Y|do(Z)]
+        VdoZ = (f_x(doZ,coefs_v)).T[:,:,None] @ torch.ones(mc_samples_EYdoZ).view(1,mc_samples_EYdoZ) + noise_distribution.sample((mc_samples_EYdoZ,ntest)).T
+        EYdoZ = (f_y(VdoZ.T,coefs_y)).mean(1).view(ntest,1)
+        YdoZ = Normal(f_y(VdoZ[...,0].T,coefs_y),(noise_variance*fy.var())**0.5).sample().view(ntest,1)
+    
+        return Z, V, Y, doZ, YdoZ, EYdoZ
+    else: 
+        return Z, V, Y
+
+
 
 def Simulation(n,ntest, 
                mc_samples_EYdoX = 10**4, 
